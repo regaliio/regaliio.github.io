@@ -1,0 +1,11 @@
+project_id = "regalio"
+
+[api]
+enabled = true
+port = 54321
+
+[functions.regalio-api]
+verify_jwt = false
+
+[functions.gift-ideas]
+verify_jwt = false
