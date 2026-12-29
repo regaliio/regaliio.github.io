@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   KeyRound,
   Lock,
+  Plus,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -301,15 +302,18 @@ export default function CodeEntry({
       </section>
 
       <footer className="landing-footer">
-        <button
-          id="open-admin-btn"
-          type="button"
-          className="admin-discreet-link"
-          onClick={onOpenAdmin}
-        >
-          <Lock size={14} />
-          Acceso organizador
-        </button>
+        <div style={{ width: '100%', maxWidth: '340px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.45rem' }}>
+          <button
+            id="open-admin-btn"
+            type="button"
+            className="btn btn-secondary btn-block"
+            onClick={onOpenAdmin}
+          >
+            <Plus size={18} />
+            Crear nuevo sorteo
+          </button>
+          <span className="text-xs">¿Organizas el amigo invisible? Accede al panel de organización.</span>
+        </div>
         {isDemoMode && (
           <span className="text-xs">Modo vista previa local (sin Supabase conectado)</span>
         )}
