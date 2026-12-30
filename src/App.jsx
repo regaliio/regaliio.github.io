@@ -294,7 +294,7 @@ export default function App() {
     <>
       <Toast toasts={toasts} />
 
-      {adminOpen && adminToken ? (
+      {adminOpen ? (
         <AdminPanel
           adminToken={adminToken}
           adminDrawId={adminDrawId}
@@ -325,17 +325,6 @@ export default function App() {
           onOpenAdmin={() => setAdminOpen(true)}
           loading={entryLoading}
           error={entryError}
-        />
-      )}
-
-      {adminOpen && !adminToken && (
-        <AdminPanel
-          adminToken=""
-          adminDrawId={adminDrawId}
-          onLoginSuccess={handleAdminLoginSuccess}
-          onLogout={handleAdminLogout}
-          onClose={() => setAdminOpen(false)}
-          notify={notify}
         />
       )}
     </>
