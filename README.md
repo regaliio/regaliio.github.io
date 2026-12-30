@@ -1,94 +1,72 @@
-# REGALIO (v2 — Conocimiento Cero E2EE)
+# REGALIO
 
-**REGALIO** es una plataforma web *mobile-first* para organizar el amigo invisible en familia y con amigos con **privacidad criptográfica real**: **ninguna persona —ni el organizador, ni WhatsApp, ni la base de datos— puede consultar a quién regala cada participante**.
+Regalio es una plataforma web abierta y mobile-first para organizar amigos invisibles con familia y amigos. No requiere que los participantes creen una cuenta.
 
----
+## Cómo funciona
 
-## Arquitectura Zero-Knowledge (¿Cómo funciona?)
+1. El organizador crea un sorteo con nombre, fecha, presupuesto y participantes.
+2. Regalio genera un enlace y un código corto para el grupo.
+3. Cada participante elige su nombre, introduce su código personal de cinco caracteres y crea un PIN privado.
+4. Cada participante añade sus gustos, ideas de regalo, tallas y cosas que prefiere no recibir.
+5. El grupo puede consultar las listas de deseos de los demás.
+6. Cuando todos han activado su perfil, el organizador puede realizar el sorteo.
+7. Cada persona descubre su asignación desde su propio dispositivo.
 
-```text
-1. El organizador crea el sorteo y comparte UN ÚNICO enlace de grupo (#/g/NAV26)
-   por WhatsApp. Nunca recibe códigos ni credenciales individuales.
+El organizador puede gestionar únicamente el sorteo que creó. No puede consultar las asignaciones.
 
-2. Cada participante pulsa su nombre y crea su propio PIN secreto en su móvil:
-   ├── Web Crypto deriva 2 claves independientes con PBKDF2-SHA256 (120.000 iter.):
-   │     ├── pinVerifier → se envía al servidor (nunca el PIN en texto plano)
-   │     └── wrapKey     → NUNCA sale del móvil; cifra su clave privada (AES-GCM)
-   └── Se genera un par ECDH P-256. Solo la clave pública + copia cifrada suben a BD.
+## Privacidad y seguridad
 
-3. Cuando todos han activado su clave privada, el organizador pulsa «Realizar sorteo cifrado»:
-   ├── La Edge Function ejecuta un derangement CSPRNG estrictamente en memoria.
-   ├── Cifra cada asignación ({ id, name }) con la clave pública del regalador
-   │   usando un par efímero ECDH P-256 + HKDF-SHA256 + AES-GCM.
-   ├── Guarda únicamente el sobre cifrado (NO existe columna receiver_id).
-   └── Calcula y publica la huella SHA-256 de integridad (draw_commitment).
+- Las asignaciones se cifran con ECDH P-256, HKDF-SHA256 y AES-GCM.
+- La base de datos almacena sobres cifrados; no existe una columna `receiver_id` en texto plano.
+- El PIN nunca se envía al servidor.
+- El código personal se guarda como hash y se invalida al activar el perfil.
+- Cada sorteo tiene una clave privada de organizador independiente. Se muestra una sola vez al crearlo.
+- La sesión de cada organizador queda limitada al identificador de su sorteo.
+- Las tablas tienen RLS activado y forzado. El acceso a datos se realiza desde Edge Functions del servidor; no se conceden permisos directos a los roles públicos `anon` y `authenticated`.
+- La clave `service_role` permanece exclusivamente en el entorno de servidor y nunca forma parte del frontend.
 
-4. Al pulsar «Descubrir a quién regalo»:
-   └── Solo el móvil titular descifra el sobre con su clave privada local
-       y muestra la fecha/hora exacta de primera apertura.
-```
+## Estructura de datos
 
----
-
-## Tablas PostgreSQL (`supabase/migrations/001_regalio_schema.sql`)
-
-| Tabla | Propósito |
+| Tabla | Uso |
 | --- | --- |
-| `draws` | Sorteos independientes, `join_code` público del grupo y `draw_commitment` SHA-256. |
-| `participants` | Nombre, teléfono editable, `is_claimed`, `public_key` (ECDH P-256), `encrypted_private_key`, `key_salt`, `key_iv`, `pin_verifier_hash`, fecha de apertura y `elf_points`. |
-| `assignments` | Sobres cifrados (`giver_id`, `ephemeral_public_key`, `iv`, `ciphertext`). **Sin `receiver_id`**. Inmutable por trigger. |
-| `wishlists` | Lista de deseos en 4 categorías (`gustos`, `ideas`, `tallas`, `no_quiero`). |
-| `elf_catches` | Registro único de elfos atrapados por participante. |
-| `sessions` | Tokens de sesión opacos almacenados como hash SHA-256 con salt independiente. |
-| `login_attempts` | Protección *rate limiting* contra fuerza bruta en PIN y login de administrador. |
+| `draws` | Sorteos, código de grupo, fecha, presupuesto y hash de la clave privada del organizador. |
+| `participants` | Participantes, teléfono, estado de activación y hash del código personal. |
+| `assignments` | Sobres cifrados por participante. |
+| `wishlists` | Gustos, ideas, tallas y cosas que no se quieren recibir. |
+| `sessions` | Sesiones opacas almacenadas como hash. |
+| `login_attempts` | Protección frente a intentos repetidos. |
+| `elf_catches` | Puntos de elfos (función secundaria). |
 
----
+## Supabase
 
-## Cambios de seguridad aplicados tras la auditoría
+Proyecto independiente de Regalio. La API utiliza estos secretos de servidor:
 
-- **Eliminación total de códigos individuales y envío de secretos por WhatsApp**: el organizador comparte un solo enlace de grupo y recordatorios sin credenciales.
-- **Eliminación total de «Desvelar»** en frontend, backend y base de datos.
-- **Cifrado de extremo a extremo (ECDH P-256 + HKDF + AES-GCM)** con ausencia física de `receiver_id` en PostgreSQL.
-- **Rate limiting** (`login_attempts`: bloqueo de 15 min tras 8 intentos fallidos en 10 min).
-- **CORS restringible** mediante `ALLOWED_ORIGIN` en Supabase Secrets.
-- **Separación obligatoria de secretos**: `REGALIO_ADMIN_KEY` y `REGALIO_AUTH_SALT` independientes.
-- **Visibilidad de apertura**: cada participante ve la fecha/hora exacta de primera apertura de su sobre.
-- **Huella pública de integridad** (`draw_commitment`) en la pestaña **Evento**.
+- `REGALIO_MASTER_ADMIN_KEY`: secreto reservado para el acceso maestro de métricas agregadas.
+- `REGALIO_AUTH_SALT`: salt privado para hashes y sesiones.
+- `ALLOWED_ORIGIN`: origen web permitido; por defecto, `https://regaliio.github.io`.
+- `GEMINI_API_KEY`: opcional; las sugerencias de regalo disponen de alternativa local.
 
----
+Las migraciones se encuentran en `supabase/migrations/`. Se aplican en orden cronológico. No se debe ejecutar de nuevo una migración ya aplicada en el proyecto.
 
-## Despliegue en Supabase
+Las Edge Functions están en `supabase/functions/`:
 
-1. Ejecuta `supabase/migrations/001_regalio_schema.sql` en **SQL Editor**.
-2. *(Opcional)* Ejecuta `supabase/seed.sql` para cargar **Regalio Navidad 2026** (código de grupo `NAV26`, 11 participantes).
-3. Configura los secretos en Supabase:
-   ```bash
-   supabase secrets set REGALIO_ADMIN_KEY="clave-admin-muy-segura"
-   supabase secrets set REGALIO_AUTH_SALT="otra-frase-aleatoria-larga"
-   supabase secrets set ALLOWED_ORIGIN="https://tu-usuario.github.io"
-   supabase secrets set GEMINI_API_KEY="tu-clave-gemini-opcional"
-   ```
-4. Despliega las Edge Functions:
-   ```bash
-   supabase functions deploy regalio-api
-   supabase functions deploy gift-ideas
-   ```
+- `regalio-api`: operaciones de grupos, participantes, listas, sorteo y administración.
+- `gift-ideas`: sugerencias de regalo opcionales.
 
----
+## GitHub Pages
 
-## Despliegue en GitHub Pages
+El workflow `.github/workflows/deploy.yml` instala dependencias, ejecuta las pruebas de seguridad, compila la aplicación y publica `dist/` en GitHub Pages al actualizar `main`.
 
-1. Añade `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` en **Settings → Secrets and variables → Actions**.
-2. Activa **Settings → Pages → Source: GitHub Actions**.
-3. Cada push a `main` ejecuta `.github/workflows/deploy.yml` y publica `dist/`.
+La URL y la clave pública `anon` de Supabase se inyectan durante la compilación. La clave pública no concede acceso directo a las tablas.
 
----
-
-## Pruebas y desarrollo local
+## Desarrollo y pruebas
 
 ```bash
-npm install
-npm run dev          # Vista previa local (grupo demo: NAV26, PIN demo: 1234, admin demo: regalio2026)
-npm run test:draw    # Verifica 1.000 sorteos, E2EE ECDH P-256, rechazo PIN/clave ajena, tamper GCM y privacidad IA
-npm run build        # Genera dist/ para producción
+npm ci
+npm test
+npm run dev
+npm run build
 ```
+
+- `npm run test:draw`: pruebas de sorteos y cifrado E2EE.
+- `npm run test:security`: comprobaciones de aislamiento administrativo y códigos personales.
