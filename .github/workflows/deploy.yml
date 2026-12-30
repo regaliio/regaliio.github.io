@@ -30,8 +30,8 @@ jobs:
       - name: Build application
         run: npm run build
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: https://zqlhmxgucfwgcqykzcro.supabase.co
+          VITE_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpxbGhteGd1Y2Z3Z2NxeWt6Y3JvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg2MjczMjEsImV4cCI6MjExNDIwMzMyMX0.n8FQWcPEsPgB1LUHNfmogjNlyaHNwSNc5JuGkicgDpA
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
