@@ -5,6 +5,7 @@ import AdminPanel from './components/AdminPanel';
 import Toast from './components/Toast';
 import {
   ADMIN_TOKEN_KEY,
+  ADMIN_DRAW_ID_KEY,
   invokeApi,
   PARTICIPANT_PRIVKEY_KEY,
   PARTICIPANT_TOKEN_KEY,
@@ -55,11 +56,12 @@ export default function App() {
   const [adminToken, setAdminToken] = useState(
     () => localStorage.getItem(ADMIN_TOKEN_KEY) || '',
   );
+  const [adminDrawId, setAdminDrawId] = useState(() => localStorage.getItem(ADMIN_DRAW_ID_KEY) || '');
 
   const [toasts, setToasts] = useState([]);
 
   const notify = useCallback((message, tone = 'default') => {
-    const id = `${Date.now()}-${Math.random()}`;
+    const id = \`\${Date.now()}-\${Math.random()}\`;
     setToasts((prev) => [...prev, { id, message, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -108,7 +110,7 @@ export default function App() {
   );
 
   const handleClaimProfile = useCallback(
-    async ({ drawId, participant, pin }) => {
+    async ({ drawId, participant, pin, claimCode }) => {
       setEntryLoading(true);
       setEntryError('');
       try {
@@ -120,6 +122,7 @@ export default function App() {
         const res = await invokeApi('participant_claim', {
           drawId,
           participantId: participant.id,
+          claimCode,
           publicKey: identity.publicKeyJwk,
           encryptedPrivateKey: identity.encryptedPrivateKey,
           keySalt: identity.keySalt,
@@ -240,7 +243,7 @@ export default function App() {
         caughtElves: [...(prev.caughtElves || []), elfKey],
         ranking: res.ranking || prev.ranking,
       }));
-      notify(`${emoji} ¡Atrapado! +${res.awarded} puntos`, 'gold');
+      notify(\`\${emoji} ¡Atrapado! +\${res.awarded} puntos\`, 'gold');
     } catch (err) {
       notify(err.message, 'error');
     }
@@ -260,8 +263,9 @@ export default function App() {
     setDecryptedRecipient(null);
   };
 
-  const handleAdminLoginSuccess = (token) => {
+  const handleAdminLoginSuccess = (token, drawId) => {
     localStorage.setItem(ADMIN_TOKEN_KEY, token);
+    if (drawId) { localStorage.setItem(ADMIN_DRAW_ID_KEY, drawId); setAdminDrawId(drawId); }
     setAdminToken(token);
   };
 
@@ -272,6 +276,8 @@ export default function App() {
       // noop
     }
     localStorage.removeItem(ADMIN_TOKEN_KEY);
+    localStorage.removeItem(ADMIN_DRAW_ID_KEY);
+    setAdminDrawId('');
     setAdminToken('');
     setAdminOpen(false);
   };
@@ -291,6 +297,7 @@ export default function App() {
       {adminOpen && adminToken ? (
         <AdminPanel
           adminToken={adminToken}
+          adminDrawId={adminDrawId}
           onLoginSuccess={handleAdminLoginSuccess}
           onLogout={handleAdminLogout}
           onClose={() => setAdminOpen(false)}
@@ -324,6 +331,7 @@ export default function App() {
       {adminOpen && !adminToken && (
         <AdminPanel
           adminToken=""
+          adminDrawId={adminDrawId}
           onLoginSuccess={handleAdminLoginSuccess}
           onLogout={handleAdminLogout}
           onClose={() => setAdminOpen(false)}
