@@ -26,12 +26,14 @@ export default function CodeEntry({
   const [joinCode, setJoinCode] = useState(demoJoinCode || '');
   const [selectedPerson, setSelectedPerson] = useState(null);
   const [pin, setPin] = useState('');
+  const [claimCode, setClaimCode] = useState('');
   const [pinConfirm, setPinConfirm] = useState('');
   const [localError, setLocalError] = useState('');
 
   useEffect(() => {
     setSelectedPerson(null);
     setPin('');
+    setClaimCode('');
     setPinConfirm('');
     setLocalError('');
   }, [groupState?.draw?.id]);
@@ -54,6 +56,10 @@ export default function CodeEntry({
     }
 
     if (!selectedPerson.is_claimed) {
+      if (claimCode.trim().length !== 5) {
+        setLocalError('Introduce el código personal de 5 caracteres que te ha enviado el organizador.');
+        return;
+      }
       if (cleanPin !== pinConfirm.trim()) {
         setLocalError('Los dos PIN no coinciden.');
         return;
@@ -62,6 +68,7 @@ export default function CodeEntry({
         drawId: groupState.draw.id,
         participant: selectedPerson,
         pin: cleanPin,
+        claimCode: claimCode.trim().toUpperCase(),
       });
     } else {
       await onLoginWithPin({
@@ -171,6 +178,7 @@ export default function CodeEntry({
                     onClick={() => {
                       setSelectedPerson(p);
                       setPin('');
+                      setClaimCode('');
                       setPinConfirm('');
                       setLocalError('');
                     }}
@@ -201,7 +209,7 @@ export default function CodeEntry({
             <p className="landing-subtitle">
               {selectedPerson.is_claimed
                 ? 'Introduce el PIN secreto que creaste para desbloquear tu sorteo en este dispositivo.'
-                : 'Crea un PIN fácil de recordar (mín. 4 caracteres). Nadie más, ni el organizador, podrá conocerlo.'}
+                : 'Introduce tu código personal y crea un PIN. El código personal evita que otra persona active tu perfil.'}
             </p>
 
             <form className="landing-card" onSubmit={handlePersonSubmit} noValidate>
@@ -217,6 +225,23 @@ export default function CodeEntry({
                 <ArrowLeft size={16} /> No soy {selectedPerson.name}
               </button>
 
+              {!selectedPerson.is_claimed && (
+                <div className="field">
+                  <label htmlFor="personal-claim-code">Código personal (5 caracteres)</label>
+                  <input
+                    id="personal-claim-code"
+                    type="text"
+                    className="input"
+                    style={{ height: '56px', textAlign: 'center', fontSize: '1.25rem', letterSpacing: '0.2em', textTransform: 'uppercase' }}
+                    placeholder="A7K2P"
+                    value={claimCode}
+                    onChange={(e) => setClaimCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5))}
+                    autoComplete="one-time-code"
+                    maxLength={5}
+                    required
+                  />
+                </div>
+              )}
               <div className="field">
                 <label htmlFor="personal-pin-input">
                   {selectedPerson.is_claimed ? 'Tu PIN secreto' : 'Crea tu PIN secreto'}
@@ -276,7 +301,7 @@ export default function CodeEntry({
                 id="submit-pin-btn"
                 type="submit"
                 className="btn btn-primary btn-lg btn-block"
-                disabled={loading}
+                disabled={loading || (!selectedPerson.is_claimed && claimCode.length !== 5)}
               >
                 {loading
                   ? 'Protegiendo tu clave…'
