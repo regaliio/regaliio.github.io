@@ -8,7 +8,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview --port 4173",
-    "test:draw": "node tests/verify-draw.mjs"
+    "test:draw": "node tests/verify-draw.mjs",
+    "test:security": "node tests/verify-admin-scope.mjs",
+    "test": "npm run test:draw && npm run test:security"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
