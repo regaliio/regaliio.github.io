@@ -8,7 +8,8 @@ import { buildAnonymizedGiftPayload, generateLocalGiftIdeas } from './giftSugges
 
 export const PARTICIPANT_TOKEN_KEY = 'regalio_participant_session_v2';
 export const PARTICIPANT_PRIVKEY_KEY = 'regalio_participant_privkey_v2';
-export const ADMIN_TOKEN_KEY = 'regalio_admin_session_v2';
+export const ADMIN_TOKEN_KEY = 'regalio_admin_session_v3';
+export const ADMIN_DRAW_ID_KEY = 'regalio_admin_draw_id_v3';
 
 export const isDemoMode = !isSupabaseConfigured;
 export const demoAdminHint = isDemoMode ? DEMO_ADMIN_KEY_HINT : null;
