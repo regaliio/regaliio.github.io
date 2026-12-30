@@ -61,7 +61,7 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
 
   const notify = useCallback((message, tone = 'default') => {
-    const id = \`${Date.now()}-${Math.random()}\`;
+    const id = `${Date.now()}-${Math.random()}`;
     setToasts((prev) => [...prev, { id, message, tone }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -243,7 +243,7 @@ export default function App() {
         caughtElves: [...(prev.caughtElves || []), elfKey],
         ranking: res.ranking || prev.ranking,
       }));
-      notify(\`${emoji} ¡Atrapado! +${res.awarded} puntos\`, 'gold');
+      notify(`${emoji} ¡Atrapado! +${res.awarded} puntos`, 'gold');
     } catch (err) {
       notify(err.message, 'error');
     }
