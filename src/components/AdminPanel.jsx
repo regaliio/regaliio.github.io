@@ -28,12 +28,17 @@ import {
 
 export default function AdminPanel({
   adminToken,
+  adminDrawId,
   onLoginSuccess,
   onLogout,
   onClose,
   notify,
 }) {
   const [loginKey, setLoginKey] = useState('');
+  const [loginDrawId, setLoginDrawId] = useState(adminDrawId || '');
+  const [createdAdminSecret, setCreatedAdminSecret] = useState('');
+  const [createdClaimCodes, setCreatedClaimCodes] = useState([]);
+  const [createdJoinCode, setCreatedJoinCode] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
 
@@ -134,9 +139,9 @@ export default function AdminPanel({
     setLoginBusy(true);
     setLoginError('');
     try {
-      const res = await invokeApi('admin_login', { adminKey: loginKey });
+      const res = await invokeApi('admin_login', { adminKey: loginKey, drawId: loginDrawId });
       setLoginKey('');
-      onLoginSuccess(res.sessionToken);
+      onLoginSuccess(res.sessionToken, loginDrawId);
     } catch (err) {
       setLoginError(err.message || 'Clave incorrecta.');
     } finally {
@@ -157,8 +162,11 @@ export default function AdminPanel({
           notes: newNotes,
           participants: cleanList,
         },
-        adminToken,
       );
+      setCreatedAdminSecret(res.adminSecret || '');
+      setCreatedClaimCodes(res.claimCodes || []);
+      setCreatedJoinCode(res.joinCode || '');
+      onLoginSuccess(res.sessionToken, res.drawId);
       setShowCreate(false);
       setNewName('');
       setNewNotes('');
@@ -168,7 +176,6 @@ export default function AdminPanel({
         { name: '', phone: '' },
       ]);
       notify(`Sorteo creado · Código de grupo: ${res.joinCode}`, 'success');
-      await loadDraws(res.drawId);
     } catch (err) {
       notify(err.message, 'error');
     }
@@ -190,11 +197,18 @@ export default function AdminPanel({
     e.preventDefault();
     if (!detail || !addPName.trim()) return;
     try {
-      await invokeApi(
+      const added = await invokeApi(
         'admin_add_participant',
         { drawId: detail.draw.id, name: addPName, phone: addPPhone },
         adminToken,
       );
+      setCreatedJoinCode(detail.draw.join_code);
+      setCreatedClaimCodes((prev) => [...prev, {
+        participantId: added.participant.id,
+        name: added.participant.name,
+        phone: added.participant.phone || '',
+        claimCode: added.claimCode,
+      }]);
       setAddPName('');
       setAddPPhone('');
       notify('Participante añadido', 'success');
@@ -278,42 +292,84 @@ export default function AdminPanel({
   if (!adminToken) {
     return (
       <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
-        <div className="modal-sheet" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '420px' }}>
+        <div className="modal-sheet" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '560px', maxHeight: '90vh', overflowY: 'auto' }}>
           <div className="modal-head">
             <h2 id="admin-login-title" style={{ fontSize: '1.35rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Lock size={19} /> Acceso organizador
+              <Lock size={19} /> {showCreate ? 'Crear nuevo sorteo' : 'Acceso organizador'}
             </h2>
             <button type="button" className="btn-icon" onClick={onClose} aria-label="Cerrar">
               <X size={20} />
             </button>
           </div>
-          <p className="text-muted" style={{ marginBottom: '1rem' }}>
-            Introduce la clave de administración para crear o gestionar grupos. Nunca podrás ver a quién regala nadie.
-          </p>
-          <form onSubmit={handleAdminLogin} className="stack-md">
-            <div className="field">
-              <label htmlFor="admin-key-input">Clave de administrador</label>
-              <input
-                id="admin-key-input"
-                type="password"
-                className="input"
-                placeholder="Tu clave privada"
-                value={loginKey}
-                onChange={(e) => setLoginKey(e.target.value)}
-                autoFocus
-                required
-              />
-            </div>
-            {isDemoMode && demoAdminHint && (
-              <div className="text-xs" style={{ background: 'var(--gold-soft)', padding: '0.55rem 0.75rem', borderRadius: 'var(--r-sm)', color: 'var(--gold-deep)' }}>
-                Clave de vista previa local: <strong>{demoAdminHint}</strong>
+          {!showCreate ? (
+            <>
+              <p className="text-muted" style={{ marginBottom: '1rem' }}>
+                Cada organizador gestiona exclusivamente su sorteo. Si todavía no tienes uno, puedes crearlo gratis.
+              </p>
+              <form onSubmit={handleAdminLogin} className="stack-md">
+                <div className="field">
+                  <label htmlFor="admin-draw-id">Identificador del sorteo</label>
+                  <input id="admin-draw-id" className="input" value={loginDrawId} onChange={(e) => setLoginDrawId(e.target.value.trim())} placeholder="Pega el identificador que guardaste" required />
+                </div>
+                <div className="field">
+                  <label htmlFor="admin-key-input">Clave privada del organizador</label>
+                  <input id="admin-key-input" type="password" className="input" placeholder="Tu clave privada de este sorteo" value={loginKey} onChange={(e) => setLoginKey(e.target.value)} autoFocus required />
+                </div>
+                {isDemoMode && demoAdminHint && (
+                  <div className="text-xs" style={{ background: 'var(--gold-soft)', padding: '0.55rem 0.75rem', borderRadius: 'var(--r-sm)', color: 'var(--gold-deep)' }}>
+                    Clave de vista previa local: <strong>{demoAdminHint}</strong>
+                  </div>
+                )}
+                {loginError && <div className="form-error">{loginError}</div>}
+                <button id="admin-login-submit" type="submit" className="btn btn-primary btn-block" disabled={loginBusy}>
+                  {loginBusy ? 'Verificando…' : 'Entrar al panel'}
+                </button>
+              </form>
+              <div className="divider-text">o</div>
+              <button type="button" className="btn btn-secondary btn-block" onClick={() => { setShowCreate(true); setLoginError(''); }}>
+                <Plus size={17} /> Crear un nuevo sorteo
+              </button>
+            </>
+          ) : (
+            <form onSubmit={handleCreateDraw} className="stack-md">
+              <div className="field">
+                <label>Nombre del sorteo</label>
+                <input className="input" placeholder="Ej.: Amigo invisible Navidad" value={newName} onChange={(e) => setNewName(e.target.value)} required />
               </div>
-            )}
-            {loginError && <div className="form-error">{loginError}</div>}
-            <button id="admin-login-submit" type="submit" className="btn btn-primary btn-block" disabled={loginBusy}>
-              {loginBusy ? 'Verificando…' : 'Entrar al panel'}
-            </button>
-          </form>
+              <div className="form-grid-2">
+                <div className="field">
+                  <label>Fecha del evento</label>
+                  <input type="date" className="input" value={newDate} onChange={(e) => setNewDate(e.target.value)} required />
+                </div>
+                <div className="field">
+                  <label>Presupuesto</label>
+                  <input className="input" placeholder="25 € - 30 €" value={newBudget} onChange={(e) => setNewBudget(e.target.value)} />
+                </div>
+              </div>
+              <div className="field">
+                <label>Información adicional (opcional)</label>
+                <textarea className="textarea" value={newNotes} onChange={(e) => setNewNotes(e.target.value)} placeholder="Hora, lugar o normas del grupo…" />
+              </div>
+              <div className="stack-sm">
+                <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
+                  <strong>Participantes</strong>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => setNewParticipants([...newParticipants, { name: '', phone: '' }])}>
+                    <Plus size={14} /> Añadir
+                  </button>
+                </div>
+                {newParticipants.map((row, idx) => (
+                  <div key={idx} className="participant-row-inputs">
+                    <input className="input" placeholder={`Nombre ${idx + 1}`} value={row.name} onChange={(e) => { const next = [...newParticipants]; next[idx] = { ...row, name: e.target.value }; setNewParticipants(next); }} />
+                    <input className="input" placeholder="Teléfono (opcional)" value={row.phone} onChange={(e) => { const next = [...newParticipants]; next[idx] = { ...row, phone: e.target.value }; setNewParticipants(next); }} />
+                    <button type="button" className="btn-icon btn-icon--danger" disabled={newParticipants.length <= 1} onClick={() => setNewParticipants(newParticipants.filter((_, i) => i !== idx))}><Trash2 size={16} /></button>
+                  </div>
+                ))}
+              </div>
+              {loginError && <div className="form-error">{loginError}</div>}
+              <button type="submit" className="btn btn-primary btn-block">Crear sorteo y obtener mis claves</button>
+              <button type="button" className="btn btn-ghost btn-block" onClick={() => setShowCreate(false)}>Volver al acceso organizador</button>
+            </form>
+          )}
         </div>
       </div>
     );
@@ -352,6 +408,36 @@ export default function AdminPanel({
       </header>
 
       <main className="admin-page">
+        {createdAdminSecret && (
+          <section className="card" style={{ borderColor: 'var(--gold)', marginBottom: '1rem' }}>
+            <h2 className="card-title">Guarda tus datos de organizador</h2>
+            <p className="text-sm">Guarda el identificador y la clave privada. La clave no se puede recuperar y solo sirve para este sorteo.</p>
+            <p className="text-xs">Identificador del sorteo</p>
+            <div className="row-wrap"><code style={{ overflowWrap: 'anywhere' }}>{adminDrawId}</code><button type="button" className="btn btn-secondary btn-sm" onClick={() => navigator.clipboard.writeText(adminDrawId).then(() => notify('Identificador copiado', 'success'))}><Copy size={14}/> Copiar</button></div>
+            <p className="text-xs">Clave privada</p>
+            <div className="row-wrap"><code style={{ overflowWrap: 'anywhere' }}>{createdAdminSecret}</code><button type="button" className="btn btn-secondary btn-sm" onClick={() => navigator.clipboard.writeText(createdAdminSecret).then(() => notify('Clave privada copiada', 'success'))}><Copy size={14}/> Copiar</button></div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCreatedAdminSecret('')}>Ya la he guardado</button>
+          </section>
+        )}
+        {createdClaimCodes.length > 0 && (
+          <section className="card" style={{ borderColor: 'var(--gold)', marginBottom: '1rem' }}>
+            <h2 className="card-title">Códigos personales para compartir</h2>
+            <p className="text-sm">Envía a cada persona su código junto con el enlace del grupo. Cada código solo sirve para activar ese perfil y se muestra una sola vez.</p>
+            {createdClaimCodes.map((person) => {
+              const message = `Hola ${person.name}! Entra en Regalio desde ${buildGroupLink(createdJoinCode || detail?.draw?.join_code || '')} y elige tu nombre. Tu código personal es: ${person.claimCode}. Después crea tu PIN privado.`;
+              return (
+                <div key={person.participantId} className="row-wrap" style={{ justifyContent: 'space-between', padding: '0.55rem 0', borderTop: '1px solid var(--border)' }}>
+                  <div><strong>{person.name}</strong><div className="text-xs">Código: <code>{person.claimCode}</code></div></div>
+                  <div className="row-wrap">
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigator.clipboard.writeText(person.claimCode).then(() => notify('Código personal copiado', 'success'))}><Copy size={14}/> Copiar</button>
+                    {person.phone && <a className="btn btn-whatsapp btn-sm" href={buildWhatsAppUrl(person.phone, message)} target="_blank" rel="noopener noreferrer"><MessageCircle size={14}/> WhatsApp</a>}
+                  </div>
+                </div>
+              );
+            })}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCreatedClaimCodes([])}>Ya he compartido los códigos</button>
+          </section>
+        )}
         <div className="admin-banner">
           <div>
             <h1 style={{ fontSize: '1.65rem' }}>Gestión de sorteos</h1>
