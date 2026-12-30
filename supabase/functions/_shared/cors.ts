@@ -1,4 +1,4 @@
-const ALLOWED_ORIGIN = Deno.env.get('ALLOWED_ORIGIN')?.trim() || '';
+const ALLOWED_ORIGIN = Deno.env.get('ALLOWED_ORIGIN')?.trim() || 'https://regaliio.github.io';
 
 export function buildCorsHeaders(req?: Request): Record<string, string> {
   const reqOrigin = req?.headers.get('origin') ?? '';
