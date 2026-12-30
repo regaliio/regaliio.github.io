@@ -3,7 +3,7 @@
 // Secretos requeridos en Supabase Secrets:
 //   - SUPABASE_URL (automático)
 //   - SUPABASE_SERVICE_ROLE_KEY (automático)
-//   - REGALIO_ADMIN_KEY (clave maestra única del administrador)
+//   - REGALIO_MASTER_ADMIN_KEY (solo métricas globales; no gestiona sorteos)
 //   - REGALIO_AUTH_SALT (salt independiente para hashes de sesión y verificadores)
 //   - ALLOWED_ORIGIN (origen permitido en producción, ej.: https://usuario.github.io)
 //
@@ -16,7 +16,6 @@
 // =============================================================================
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
-import { buildCorsHeaders, errorResponse, jsonResponse } from '../_shared/cors.ts';
 
 const GROUP_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const SESSION_TTL_DAYS = 90;
@@ -26,14 +25,38 @@ const RATE_LIMIT_LOCK_MS = 15 * 60_000;
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-const ADMIN_KEY = Deno.env.get('REGALIO_ADMIN_KEY') ?? '';
+const MASTER_ADMIN_KEY = Deno.env.get('REGALIO_MASTER_ADMIN_KEY') ?? '';
 const AUTH_SALT = Deno.env.get('REGALIO_AUTH_SALT') ?? '';
+if (!AUTH_SALT) throw new Error('REGALIO_AUTH_SALT no está configurado.');
+if (!MASTER_ADMIN_KEY) throw new Error('REGALIO_MASTER_ADMIN_KEY no está configurado.');
 
 const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 
 const encoder = new TextEncoder();
+
+const ALLOWED_ORIGIN = Deno.env.get('ALLOWED_ORIGIN')?.trim() || 'https://regaliio.github.io';
+function buildCorsHeaders(req?: Request): Record<string, string> {
+  const reqOrigin = req?.headers.get('origin') ?? '';
+  const allowedList = ALLOWED_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean);
+  const origin = allowedList.includes(reqOrigin) ? reqOrigin : (allowedList[0] || '*');
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-regalio-session',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+function jsonResponse(data: unknown, status = 200, req?: Request): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...buildCorsHeaders(req), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
+}
+function errorResponse(message: string, status = 400, req?: Request): Response {
+  return jsonResponse({ error: message }, status, req);
+}
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -84,6 +107,16 @@ function generateJoinCode(length = 6): string {
 
 function generateSessionToken(): string {
   return toHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+function generateParticipantCode(length = 5): string {
+  let out = '';
+  for (let i = 0; i < length; i++) out += GROUP_CODE_ALPHABET[randomInt(GROUP_CODE_ALPHABET.length)];
+  return out;
+}
+
+async function hashParticipantCode(code: string): Promise<string> {
+  return sha256Hex(`regalio-participant-claim-v1:${AUTH_SALT}:${code}`);
 }
 
 function buildDerangement(ids: string[]): Array<{ giver_id: string; receiver_id: string }> {
@@ -266,22 +299,23 @@ function countWishlistItems(w: {
   );
 }
 
-async function createSession(role: 'admin' | 'participant', participantId?: string, drawId?: string) {
+async function createSession(role: 'admin' | 'participant' | 'master_admin', participantId?: string, drawId?: string) {
   const token = generateSessionToken();
   const token_hash = await sha256Hex(`regalio-session-v2:${AUTH_SALT}:${token}`);
-  const expires_at = new Date(Date.now() + SESSION_TTL_DAYS * 86400_000).toISOString();
+  const ttlMs = role === 'participant' ? SESSION_TTL_DAYS * 86400_000 : 12 * 60 * 60_000;
+  const expires_at = new Date(Date.now() + ttlMs).toISOString();
   const { error } = await supabase.from('sessions').insert({
     token_hash,
     role,
     participant_id: role === 'participant' ? participantId : null,
-    draw_id: role === 'participant' ? drawId : null,
+    draw_id: role === 'participant' || role === 'admin' ? drawId : null,
     expires_at,
   });
   if (error) throw error;
   return token;
 }
 
-async function getSession(req: Request, expectedRole?: 'admin' | 'participant') {
+async function getSession(req: Request, expectedRole?: 'admin' | 'participant' | 'master_admin') {
   const token = req.headers.get('x-regalio-session')?.trim();
   if (!token || token.length < 32) return null;
   const token_hash = await sha256Hex(`regalio-session-v2:${AUTH_SALT}:${token}`);
@@ -427,8 +461,8 @@ Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') {
     return errorResponse('Método no permitido.', 405, req);
   }
-  if (!ADMIN_KEY || !AUTH_SALT) {
-    return errorResponse('Configura REGALIO_ADMIN_KEY y REGALIO_AUTH_SALT en Supabase Secrets.', 500, req);
+  if (!AUTH_SALT || !SUPABASE_URL || !SERVICE_ROLE_KEY) {
+    return errorResponse('La API de Regalio no tiene su configuración de servidor completa.', 500, req);
   }
 
   const clientIp = getClientIp(req);
@@ -441,6 +475,9 @@ Deno.serve(async (req: Request) => {
     // 1. ENTRADA POR ENLACE ÚNICO DEL GRUPO (sin secretos individuales)
     // -------------------------------------------------------------------------
     if (action === 'get_group_by_join_code') {
+      const groupBucket = `group-lookup:${clientIp}`;
+      const groupLimit = await checkRateLimit(groupBucket);
+      if (groupLimit) return errorResponse(groupLimit, 429, req);
       const joinCode = String(body.joinCode ?? '').trim().toUpperCase();
       if (!/^[A-Z0-9]{5,10}$/.test(joinCode)) {
         return errorResponse('Introduce un código de grupo válido.', 400, req);
@@ -453,8 +490,10 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       if (!draw) {
+        await recordFailedAttempt(groupBucket);
         return errorResponse('No existe ningún sorteo con ese código de grupo.', 404, req);
       }
+      await clearFailedAttempts(groupBucket);
 
       const { data: participants } = await supabase
         .from('participants')
@@ -474,7 +513,15 @@ Deno.serve(async (req: Request) => {
       const keySalt = String(body.keySalt ?? '');
       const keyIv = String(body.keyIv ?? '');
       const pinVerifier = String(body.pinVerifier ?? '');
+      const claimCode = String(body.claimCode ?? '').trim().toUpperCase();
+      const claimBucket = `claim:${clientIp}:${participantId}`;
+      const claimLimit = await checkRateLimit(claimBucket);
+      if (claimLimit) return errorResponse(claimLimit, 429, req);
 
+      if (!/^[A-Z0-9]{5}$/.test(claimCode)) {
+        await recordFailedAttempt(claimBucket);
+        return errorResponse('Introduce el código personal de 5 caracteres que te facilitó el organizador.', 400, req);
+      }
       if (!publicKey || publicKey.kty !== 'EC' || publicKey.crv !== 'P-256') {
         return errorResponse('Clave pública E2EE no válida.', 400, req);
       }
@@ -484,7 +531,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: p } = await supabase
         .from('participants')
-        .select('id, draw_id, is_claimed')
+        .select('id, draw_id, is_claimed, claim_code_hash')
         .eq('id', participantId)
         .eq('draw_id', drawId)
         .maybeSingle();
@@ -493,9 +540,14 @@ Deno.serve(async (req: Request) => {
       if (p.is_claimed) {
         return errorResponse('Este perfil ya fue activado con una clave privada.', 409, req);
       }
+      const candidateClaimHash = await hashParticipantCode(claimCode);
+      if (!p.claim_code_hash || !timingSafeEqual(candidateClaimHash, p.claim_code_hash)) {
+        await recordFailedAttempt(claimBucket);
+        return errorResponse('Código personal incorrecto. Comprueba el código que te facilitó el organizador.', 401, req);
+      }
 
       const pin_verifier_hash = await hashPinVerifier(pinVerifier);
-      const { error } = await supabase
+      const { data: claimed, error } = await supabase
         .from('participants')
         .update({
           is_claimed: true,
@@ -505,11 +557,17 @@ Deno.serve(async (req: Request) => {
           key_salt: keySalt,
           key_iv: keyIv,
           pin_verifier_hash,
+          claim_code_hash: null,
         })
         .eq('id', participantId)
-        .eq('is_claimed', false);
+        .eq('is_claimed', false)
+        .eq('claim_code_hash', p.claim_code_hash)
+        .select('id')
+        .maybeSingle();
 
       if (error) throw error;
+      if (!claimed) return errorResponse('Este acceso ya se ha utilizado. Vuelve a entrar con tu PIN.', 409, req);
+      await clearFailedAttempts(claimBucket);
 
       const token = await createSession('participant', participantId, drawId);
       const data = await buildParticipantPayload(participantId, drawId);
@@ -697,104 +755,139 @@ Deno.serve(async (req: Request) => {
     // -------------------------------------------------------------------------
     // 2. ADMINISTRADOR (SIN ACCESO A CÓDIGOS NI ASIGNACIONES)
     // -------------------------------------------------------------------------
-    if (action === 'admin_login') {
-      const rlBucket = `admin:${clientIp}`;
+    if (action === 'admin_master_login') {
+      const rlBucket = `master:${clientIp}`;
       const rlErr = await checkRateLimit(rlBucket);
       if (rlErr) return errorResponse(rlErr, 429, req);
-
       const key = String(body.adminKey ?? '');
-      if (!timingSafeEqual(key, ADMIN_KEY)) {
+      if (!MASTER_ADMIN_KEY || !timingSafeEqual(key, MASTER_ADMIN_KEY)) {
         await recordFailedAttempt(rlBucket);
-        return errorResponse('Clave de administrador incorrecta.', 401, req);
+        return errorResponse('Clave maestra incorrecta.', 401, req);
       }
-
       await clearFailedAttempts(rlBucket);
-      const token = await createSession('admin');
+      const token = await createSession('master_admin');
       return jsonResponse({ sessionToken: token }, 200, req);
     }
 
-    const adminSession = await getSession(req, 'admin');
-    if (!adminSession) return errorResponse('Acceso de administrador no autorizado.', 401, req);
-
-    if (action === 'admin_list_draws') {
-      const { data: draws } = await supabase
-        .from('draws')
-        .select('id, name, join_code, event_date, budget_text, notes, is_drawn, drawn_at, draw_commitment, created_at')
-        .order('created_at', { ascending: false });
-
-      const { data: pRows } = await supabase.from('participants').select('draw_id, is_claimed');
-      const totalMap = new Map<string, number>();
-      const claimedMap = new Map<string, number>();
-      for (const row of pRows ?? []) {
-        totalMap.set(row.draw_id, (totalMap.get(row.draw_id) ?? 0) + 1);
-        if (row.is_claimed) claimedMap.set(row.draw_id, (claimedMap.get(row.draw_id) ?? 0) + 1);
+    if (action === 'admin_login') {
+      const drawId = String(body.drawId ?? '');
+      const key = String(body.adminKey ?? '');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(drawId) || key.length < 40 || key.length > 100) return errorResponse('Enlace o clave de organizador no válidos.', 400, req);
+      const rlBucket = `draw-admin:${drawId}:${clientIp}`;
+      const rlErr = await checkRateLimit(rlBucket);
+      if (rlErr) return errorResponse(rlErr, 429, req);
+      const { data: draw } = await supabase.from('draws').select('id, admin_token_hash').eq('id', drawId).maybeSingle();
+      const suppliedHash = await sha256Hex(`regalio-draw-admin-v1:${AUTH_SALT}:${key}`);
+      if (!draw?.admin_token_hash || !timingSafeEqual(suppliedHash, draw.admin_token_hash)) {
+        await recordFailedAttempt(rlBucket);
+        return errorResponse('Clave privada de este sorteo incorrecta.', 401, req);
       }
-
-      return jsonResponse(
-        {
-          draws: (draws ?? []).map((d) => ({
-            ...d,
-            participantCount: totalMap.get(d.id) ?? 0,
-            claimedCount: claimedMap.get(d.id) ?? 0,
-          })),
-        },
-        200,
-        req,
-      );
+      await clearFailedAttempts(rlBucket);
+      const token = await createSession('admin', undefined, drawId);
+      return jsonResponse({ sessionToken: token }, 200, req);
     }
 
     if (action === 'admin_create_draw') {
+      const createBucket = `create-draw:${clientIp}`;
+      const createLimit = await checkRateLimit(createBucket);
+      if (createLimit) return errorResponse(createLimit, 429, req);
       const name = String(body.name ?? '').trim();
       const event_date = String(body.event_date ?? '').trim();
       const budget_text = String(body.budget_text ?? '').trim().slice(0, 80);
       const notes = String(body.notes ?? '').trim().slice(0, 1000);
       const rawParticipants = Array.isArray(body.participants) ? body.participants : [];
-
       if (name.length < 2) return errorResponse('Introduce un nombre para el sorteo.', 400, req);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(event_date)) return errorResponse('Fecha no válida.', 400, req);
+      if (rawParticipants.length > 200) return errorResponse('Demasiados participantes.', 400, req);
 
+      const secretBytes = crypto.getRandomValues(new Uint8Array(32));
+      const adminSecret = toBase64(secretBytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+      const adminTokenHash = await sha256Hex(`regalio-draw-admin-v1:${AUTH_SALT}:${adminSecret}`);
       let join_code = generateJoinCode(6);
       for (let i = 0; i < 10; i++) {
-        const { data: exists } = await supabase
-          .from('draws')
-          .select('id')
-          .eq('join_code', join_code)
-          .maybeSingle();
+        const { data: exists } = await supabase.from('draws').select('id').eq('join_code', join_code).maybeSingle();
         if (!exists) break;
         join_code = generateJoinCode(6);
       }
-
-      const { data: draw, error } = await supabase
-        .from('draws')
-        .insert({ name, join_code, event_date, budget_text, notes, is_drawn: false })
-        .select('*')
-        .single();
+      const { data: draw, error } = await supabase.from('draws').insert({
+        name, join_code, event_date, budget_text, notes, is_drawn: false, admin_token_hash: adminTokenHash,
+      }).select('id').single();
       if (error) throw error;
 
-      const cleanParticipants = rawParticipants
-        .map((p) => ({
-          name: String((p as Record<string, unknown>).name ?? '').trim().slice(0, 80),
-          phone: String((p as Record<string, unknown>).phone ?? '').trim().slice(0, 32),
-        }))
-        .filter((p) => p.name.length > 0);
-
-      if (cleanParticipants.length > 0) {
-        const { data: inserted, error: pErr } = await supabase
-          .from('participants')
-          .insert(cleanParticipants.map((p) => ({ draw_id: draw.id, ...p })))
-          .select('id');
-        if (pErr) throw pErr;
-        await supabase
-          .from('wishlists')
-          .insert((inserted ?? []).map((p) => ({ participant_id: p.id, draw_id: draw.id })));
+      const cleanParticipants = rawParticipants.map((p) => ({
+        name: String((p as Record<string, unknown>).name ?? '').trim().slice(0, 80),
+        phone: String((p as Record<string, unknown>).phone ?? '').trim().slice(0, 32),
+      })).filter((p) => p.name.length > 0);
+      const claimCodes: Array<{ participantId: string; name: string; phone: string; claimCode: string }> = [];
+      if (cleanParticipants.length) {
+        const usedCodes = new Set<string>();
+        const inserted = [];
+        for (const p of cleanParticipants) {
+          let claimCode = generateParticipantCode(5);
+          while (usedCodes.has(claimCode)) claimCode = generateParticipantCode(5);
+          usedCodes.add(claimCode);
+          const { data: created, error: pErr } = await supabase.from('participants')
+            .insert({ draw_id: draw.id, ...p, claim_code_hash: await hashParticipantCode(claimCode) })
+            .select('id, name, phone').single();
+          if (pErr) throw pErr;
+          inserted.push(created);
+          claimCodes.push({ participantId: created.id, name: created.name, phone: created.phone, claimCode });
+        }
+        const { error: wErr } = await supabase.from('wishlists').insert(inserted.map((p) => ({ participant_id: p.id, draw_id: draw.id })));
+        if (wErr) throw wErr;
       }
+      await clearFailedAttempts(createBucket);
+      const sessionToken = await createSession('admin', undefined, draw.id);
+      return jsonResponse({ drawId: draw.id, joinCode: join_code, adminSecret, sessionToken, claimCodes }, 200, req);
+    }
 
-      return jsonResponse({ drawId: draw.id, joinCode: join_code }, 200, req);
+    if (action === 'admin_metrics') {
+      const masterSession = await getSession(req, 'master_admin');
+      if (!masterSession) return errorResponse('Acceso de superadministrador no autorizado.', 401, req);
+      // Global operational metrics only: never return wishlist contents or assignments.
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const [drawsRes, participantsRes, claimedRes, wishlistsRes, recentRes] = await Promise.all([
+        supabase.from('draws').select('id, is_drawn, created_at', { count: 'exact', head: true }),
+        supabase.from('participants').select('id', { count: 'exact', head: true }),
+        supabase.from('participants').select('id', { count: 'exact', head: true }).eq('is_claimed', true),
+        supabase.from('wishlists').select('participant_id', { count: 'exact', head: true }),
+        supabase.from('draws').select('id', { count: 'exact', head: true }).gte('created_at', since),
+      ]);
+      const { data: states, error: stateErr } = await supabase.from('draws').select('is_drawn');
+      if (stateErr) throw stateErr;
+      const totalDraws = drawsRes.count ?? 0;
+      const completedDraws = (states ?? []).filter((d) => d.is_drawn).length;
+      return jsonResponse({
+        metrics: {
+          totalDraws,
+          activeDraws: totalDraws - completedDraws,
+          completedDraws,
+          totalParticipants: participantsRes.count ?? 0,
+          claimedParticipants: claimedRes.count ?? 0,
+          wishlistsCreated: wishlistsRes.count ?? 0,
+          drawsLast30Days: recentRes.count ?? 0,
+        },
+        generatedAt: new Date().toISOString(),
+      }, 200, req);
+    }
+
+    const adminSession = await getSession(req, 'admin');
+    if (!adminSession?.draw_id) return errorResponse('Acceso de organizador no autorizado.', 401, req);
+
+    if (action === 'admin_list_draws') {
+      const { data: draw } = await supabase.from('draws')
+        .select('id, name, join_code, event_date, budget_text, notes, is_drawn, drawn_at, draw_commitment, created_at')
+        .eq('id', adminSession.draw_id).maybeSingle();
+      if (!draw) return errorResponse('Sorteo no encontrado.', 404, req);
+      const { data: pRows } = await supabase.from('participants').select('is_claimed').eq('draw_id', draw.id);
+      const rows = pRows ?? [];
+      return jsonResponse({ draws: [{ ...draw, participantCount: rows.length, claimedCount: rows.filter((p) => p.is_claimed).length }] }, 200, req);
     }
 
     if (action === 'admin_get_draw') {
       const drawId = String(body.drawId ?? '');
-      const { data: draw } = await supabase.from('draws').select('*').eq('id', drawId).maybeSingle();
+      if (drawId !== adminSession.draw_id) return errorResponse('Este acceso no administra ese sorteo.', 403, req);
+      const { data: draw } = await supabase.from('draws').select('id, name, join_code, event_date, budget_text, notes, is_drawn, drawn_at, draw_commitment, created_at, updated_at').eq('id', drawId).maybeSingle();
       if (!draw) return errorResponse('Sorteo no encontrado.', 404, req);
 
       // PRIVACIDAD TOTAL: ni códigos, ni claves, ni sobres cifrados, ni destinatarios.
@@ -825,6 +918,7 @@ Deno.serve(async (req: Request) => {
 
     if (action === 'admin_update_draw') {
       const drawId = String(body.drawId ?? '');
+      if (drawId !== adminSession.draw_id) return errorResponse('Este acceso no administra ese sorteo.', 403, req);
       const updates: Record<string, string> = {};
       if (body.name !== undefined) updates.name = String(body.name).trim().slice(0, 120);
       if (body.event_date !== undefined) updates.event_date = String(body.event_date).trim();
@@ -837,6 +931,7 @@ Deno.serve(async (req: Request) => {
 
     if (action === 'admin_add_participant') {
       const drawId = String(body.drawId ?? '');
+      if (drawId !== adminSession.draw_id) return errorResponse('Este acceso no administra ese sorteo.', 403, req);
       const name = String(body.name ?? '').trim().slice(0, 80);
       const phone = String(body.phone ?? '').trim().slice(0, 32);
       if (!name) return errorResponse('El nombre es obligatorio.', 400, req);
@@ -845,15 +940,17 @@ Deno.serve(async (req: Request) => {
       if (!draw) return errorResponse('Sorteo no encontrado.', 404, req);
       if (draw.is_drawn) return errorResponse('Los participantes están bloqueados tras realizar el sorteo.', 400, req);
 
+      const claimCode = generateParticipantCode(5);
+      const claimCodeHash = await hashParticipantCode(claimCode);
       const { data: created, error } = await supabase
         .from('participants')
-        .insert({ draw_id: drawId, name, phone })
+        .insert({ draw_id: drawId, name, phone, claim_code_hash: claimCodeHash })
         .select('id, name, phone')
         .single();
       if (error) throw error;
 
       await supabase.from('wishlists').insert({ participant_id: created.id, draw_id: drawId });
-      return jsonResponse({ participant: created }, 200, req);
+      return jsonResponse({ participant: created, claimCode }, 200, req);
     }
 
     if (action === 'admin_update_participant') {
@@ -864,6 +961,7 @@ Deno.serve(async (req: Request) => {
         .eq('id', participantId)
         .maybeSingle();
       if (!existing) return errorResponse('Participante no encontrado.', 404, req);
+      if (existing.draw_id !== adminSession.draw_id) return errorResponse('Este participante pertenece a otro sorteo.', 403, req);
 
       const { data: draw } = await supabase
         .from('draws')
@@ -895,6 +993,7 @@ Deno.serve(async (req: Request) => {
         .eq('id', participantId)
         .maybeSingle();
       if (!existing) return errorResponse('Participante no encontrado.', 404, req);
+      if (existing.draw_id !== adminSession.draw_id) return errorResponse('Este participante pertenece a otro sorteo.', 403, req);
 
       const { data: draw } = await supabase
         .from('draws')
@@ -912,7 +1011,8 @@ Deno.serve(async (req: Request) => {
 
     if (action === 'admin_run_draw') {
       const drawId = String(body.drawId ?? '');
-      const { data: draw } = await supabase.from('draws').select('*').eq('id', drawId).maybeSingle();
+      if (drawId !== adminSession.draw_id) return errorResponse('Este acceso no administra ese sorteo.', 403, req);
+      const { data: draw } = await supabase.from('draws').select('id, name, join_code, event_date, budget_text, notes, is_drawn, drawn_at, draw_commitment, created_at, updated_at').eq('id', drawId).maybeSingle();
       if (!draw) return errorResponse('Sorteo no encontrado.', 404, req);
       if (draw.is_drawn) return errorResponse('Este sorteo ya se ha realizado y está bloqueado.', 400, req);
 
@@ -974,6 +1074,7 @@ Deno.serve(async (req: Request) => {
 
     if (action === 'admin_delete_draw') {
       const drawId = String(body.drawId ?? '');
+      if (drawId !== adminSession.draw_id) return errorResponse('Este acceso no administra ese sorteo.', 403, req);
       const confirmName = String(body.confirmName ?? '').trim();
       const { data: draw } = await supabase.from('draws').select('name').eq('id', drawId).maybeSingle();
       if (!draw) return errorResponse('Sorteo no encontrado.', 404, req);
